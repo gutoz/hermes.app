@@ -1,0 +1,19 @@
+.DS_Store
+**/.DS_Store
+
+# Rust build
+Contents/Sources/rust/target/
+
+# Runtime jobs / dados de conversão (por dicionário)
+Contents/Resources/Jobs/*
+!Contents/Resources/Jobs/.gitkeep
+
+# Dicionários / dumps grandes (não versionar)
+/Dicionário*
+/Dicionario*
+*.pdf
+
+# Segredos locais (se api_key for preenchida, não sobrescrever no remote de propósito:
+# config.plist versionado só com defaults vazios; overrides locais ficam no working tree)
+# Se preferir nunca commitar config, descomente:
+# Contents/config.plist
