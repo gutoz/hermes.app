@@ -80,7 +80,15 @@ fn looks_like_input(s: &str) -> bool {
 }
 
 fn cmd_config(args: &[String]) {
-    if args.is_empty() || args.iter().any(|a| a == "--show" || a == "show") {
+    if args.is_empty() {
+        config::Settings::show();
+        return;
+    }
+    if args.iter().any(|a| a == "--list-providers" || a == "list-providers") {
+        config::Settings::list_providers();
+        return;
+    }
+    if args.iter().any(|a| a == "--show" || a == "show") && args.len() == 1 {
         config::Settings::show();
         return;
     }
@@ -89,6 +97,19 @@ fn cmd_config(args: &[String]) {
     let mut did = false;
     while i < args.len() {
         match args[i].as_str() {
+            "--provider" | "-p" => {
+                let name = args.get(i + 1).cloned().unwrap_or_else(|| {
+                    eprintln!("Erro: --provider precisa de um nome (grok|openai|anthropic|gemini|custom)");
+                    eprintln!("  hermes-cli config --list-providers");
+                    std::process::exit(1);
+                });
+                if let Err(e) = config::Settings::save_provider(&name) {
+                    eprintln!("Erro: {e}");
+                    std::process::exit(1);
+                }
+                i += 2;
+                did = true;
+            }
             "--api-key" | "--apikey" => {
                 let key = args.get(i + 1).cloned().unwrap_or_else(|| {
                     eprintln!("Erro: --api-key precisa de um valor");
@@ -127,6 +148,11 @@ fn cmd_config(args: &[String]) {
             }
             "--show" => {
                 config::Settings::show();
+                i += 1;
+                did = true;
+            }
+            "--list-providers" => {
+                config::Settings::list_providers();
                 i += 1;
                 did = true;
             }
@@ -370,10 +396,18 @@ Chunking: o CLI segmenta verbetes por heurística de lema e manda lotes
 fechados. A LLM NÃO precisa lembrar o lote anterior — o CLI controla
 continuidade (progress.json + prev_last_headword no prompt).
 
-Outros:
-  hermes-cli config --api-key <KEY> [--api-base URL] [--model NAME]
+Config (LLM):
+  hermes-cli config --list-providers
+  hermes-cli config --provider <grok|openai|anthropic|gemini|custom>
+  hermes-cli config --api-key <KEY> [--model NAME] [--api-base URL]
   hermes-cli config --show
   hermes-cli jobs
+
+  Exemplos:
+    hermes-cli config --provider gemini --api-key \"$GEMINI_API_KEY\"
+    hermes-cli config --provider claude --api-key \"$ANTHROPIC_API_KEY\"
+    hermes-cli config --provider grok --api-key \"$XAI_API_KEY\"
+    hermes-cli config --provider openai --model gpt-4o --api-key \"$OPENAI_API_KEY\"
 
 Convert:
   --entries-per-chunk N   verbetes por lote (padrão: 77)
