@@ -3,6 +3,7 @@ mod convert;
 mod llm;
 mod paths;
 mod segment;
+mod validate;
 
 use convert::{ConvertOptions, ExtractOptions, Mode};
 use std::path::PathBuf;
@@ -56,6 +57,34 @@ fn main() {
                 });
             run_extract(&job, rest);
         }
+        Some("validate") => {
+            let rest = &args[2..];
+            let job = rest
+                .iter()
+                .find(|a| !a.starts_with('-'))
+                .cloned()
+                .unwrap_or_else(|| {
+                    eprintln!("Erro: validate precisa do slug ou path do job");
+                    print_usage();
+                    std::process::exit(1);
+                });
+            let sample = rest.iter().any(|a| a == "--sample");
+            if let Err(e) = convert::run_validate(&PathBuf::from(job), sample) {
+                eprintln!("Erro: {e:#}");
+                std::process::exit(1);
+            }
+        }
+        Some("status") => {
+            let job = args.get(2).cloned().unwrap_or_else(|| {
+                eprintln!("Erro: status precisa do slug ou path do job");
+                print_usage();
+                std::process::exit(1);
+            });
+            if let Err(e) = convert::run_status(&PathBuf::from(job)) {
+                eprintln!("Erro: {e:#}");
+                std::process::exit(1);
+            }
+        }
         Some("schemas") | Some("jobs") => cmd_schemas(),
         Some("help") | Some("-h") | Some("--help") | None => print_usage(),
         Some(other) if looks_like_input(other) => run_convert(other, &args[2..]),
@@ -84,7 +113,10 @@ fn cmd_config(args: &[String]) {
         config::Settings::show();
         return;
     }
-    if args.iter().any(|a| a == "--list-providers" || a == "list-providers") {
+    if args
+        .iter()
+        .any(|a| a == "--list-providers" || a == "list-providers")
+    {
         config::Settings::list_providers();
         return;
     }
@@ -99,7 +131,9 @@ fn cmd_config(args: &[String]) {
         match args[i].as_str() {
             "--provider" | "-p" => {
                 let name = args.get(i + 1).cloned().unwrap_or_else(|| {
-                    eprintln!("Erro: --provider precisa de um nome (grok|openai|anthropic|gemini|custom)");
+                    eprintln!(
+                        "Erro: --provider precisa de um nome (grok|openai|anthropic|gemini|custom)"
+                    );
                     eprintln!("  hermes-cli config --list-providers");
                     std::process::exit(1);
                 });
@@ -178,6 +212,8 @@ fn run_convert(input: &str, args: &[String]) {
     let mut max_batches: Option<usize> = None;
     let mut mode = Mode::Sample;
     let mut force = false;
+    let mut retries = convert::default_retries();
+    let mut strict = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -194,7 +230,6 @@ fn run_convert(input: &str, args: &[String]) {
                 entries_per_chunk = parse_usize(args.get(i + 1), "--entries-per-chunk");
                 i += 2;
             }
-            // legado: ignorar se alguém ainda passar
             "--chunk-chars" => {
                 eprintln!("aviso: --chunk-chars foi substituído por --entries-per-chunk (verbetes)");
                 i += 2;
@@ -206,6 +241,14 @@ fn run_convert(input: &str, args: &[String]) {
             "--max-batches" | "--max-chunks" => {
                 max_batches = Some(parse_usize(args.get(i + 1), "--max-batches"));
                 i += 2;
+            }
+            "--retries" => {
+                retries = parse_u32(args.get(i + 1), "--retries");
+                i += 2;
+            }
+            "--strict" => {
+                strict = true;
+                i += 1;
             }
             "--skip-discover" | "--skip-schema" => {
                 skip_discover = true;
@@ -241,6 +284,8 @@ fn run_convert(input: &str, args: &[String]) {
         mode,
         force,
         max_batches,
+        retries,
+        strict,
     };
 
     if let Err(e) = convert::run_convert(opts) {
@@ -254,6 +299,10 @@ fn run_extract(job: &str, args: &[String]) {
     let mut max_batches: Option<usize> = None;
     let mut force = false;
     let mut front_chars = convert::default_front_chars();
+    let mut retries = convert::default_retries();
+    let mut strict = false;
+    let mut resume = false;
+    let mut retry_failed = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -273,6 +322,22 @@ fn run_extract(job: &str, args: &[String]) {
             "--front-chars" => {
                 front_chars = parse_usize(args.get(i + 1), "--front-chars");
                 i += 2;
+            }
+            "--retries" => {
+                retries = parse_u32(args.get(i + 1), "--retries");
+                i += 2;
+            }
+            "--strict" => {
+                strict = true;
+                i += 1;
+            }
+            "--resume" => {
+                resume = true;
+                i += 1;
+            }
+            "--retry-failed" => {
+                retry_failed = true;
+                i += 1;
             }
             "--force" => {
                 force = true;
@@ -294,6 +359,10 @@ fn run_extract(job: &str, args: &[String]) {
         max_batches,
         force,
         front_chars,
+        retries,
+        strict,
+        resume,
+        retry_failed,
     };
 
     if let Err(e) = convert::run_extract(opts) {
@@ -309,6 +378,17 @@ fn parse_usize(v: Option<&String>, flag: &str) -> usize {
     });
     s.parse().unwrap_or_else(|_| {
         eprintln!("Erro: {flag} deve ser um inteiro positivo");
+        std::process::exit(1);
+    })
+}
+
+fn parse_u32(v: Option<&String>, flag: &str) -> u32 {
+    let s = v.unwrap_or_else(|| {
+        eprintln!("Erro: {flag} precisa de um número");
+        std::process::exit(1);
+    });
+    s.parse().unwrap_or_else(|_| {
+        eprintln!("Erro: {flag} deve ser um inteiro ≥ 0");
         std::process::exit(1);
     })
 }
@@ -344,6 +424,11 @@ fn cmd_schemas() {
 }
 
 fn read_status(job: &std::path::Path) -> String {
+    if job.join("failed_batches.jsonl").exists() {
+        if job.join("entries.jsonl").exists() {
+            return "extracted_with_errors".into();
+        }
+    }
     if job.join("approved.json").exists() {
         if job.join("entries.jsonl").exists() {
             return "extracted".into();
@@ -403,16 +488,12 @@ Config (LLM):
   hermes-cli config --show
   hermes-cli jobs
 
-  Exemplos:
-    hermes-cli config --provider gemini --api-key \"$GEMINI_API_KEY\"
-    hermes-cli config --provider claude --api-key \"$ANTHROPIC_API_KEY\"
-    hermes-cli config --provider grok --api-key \"$XAI_API_KEY\"
-    hermes-cli config --provider openai --model gpt-4o --api-key \"$OPENAI_API_KEY\"
-
 Convert:
   --entries-per-chunk N   verbetes por lote (padrão: 77)
   --sample-batches N      lotes no sample (padrão: 1)
   --front-chars N         chars de front matter (padrão: 12000)
+  --retries N             retries por lote após 1ª falha (padrão: 2)
+  --strict                aborta no hard error ou falha final do lote
   --skip-discover
   --full --force          extrair tudo sem sample (não recomendado)
   --max-batches N
@@ -420,7 +501,21 @@ Convert:
 Extract:
   --entries-per-chunk N
   --max-batches N
+  --retries N
+  --strict
+  --resume                pula lotes com batches/NNNNN.ok.json (append)
+  --retry-failed          só reprocessa failed_batches (mesmo TEXT_BATCH)
   --force
+
+Validação / status:
+  hermes-cli validate <nome>           # entries.jsonl × schema
+  hermes-cli validate <nome> --sample  # sample.jsonl × schema
+  hermes-cli status <nome>             # lotes ok / failed
+
+Erros de lote:
+  - retry automático (transient/parse/schema) com backoff 2s/5s/10s
+  - entries.jsonl só com entradas válidas (erros em failed_batches.jsonl)
+  - batches/NNNNN.ok.json | .failed.json | .raw.json
 "
     );
 }
